@@ -21,7 +21,11 @@ Decisioni prese con l'utente il 2026-12-19.
 - **Formati**: solo quelli che il vault accetta, `mkv` (default) e `mp4`. Audio AAC, mono, 48 kHz,
   come OBS (formato già provato con parakeet).
 - Pausa / ripresa / stop.
-- Si registra sempre in una **cartella di lavoro locale** (`%LOCALAPPDATA%\AudioProbe\in-corso`),
+- Mix: ogni dispositivo viene portato a mono 48 kHz (interpolazione lineare) e i due flussi si sommano
+  allineati all'orologio, 100 ms dietro il tempo reale; il loopback in silenzio dà zeri.
+  Limite noto: con gli altoparlanti (senza cuffie) il microfono riprende anche l'audio della call, che
+  nel file risulta doppio e leggermente sfasato. Nessuna cancellazione dell'eco per ora.
+- Si registra sempre in una **cartella di lavoro locale** (`%LOCALAPPDATA%\com.canada87.audioprobe\in-corso`),
   in mkv: il file resta leggibile anche se il PC si spegne a metà. Il file finisce nella cartella di
   destinazione solo al **Salva** (vedi sotto), così il watcher del vault non prende mai un file a metà
   (con la pausa il file smette di crescere e il watcher lo crederebbe finito).

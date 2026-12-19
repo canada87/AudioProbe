@@ -35,6 +35,17 @@ jobs:
 
       - run: npm ci
 
+      # ffmpeg ships next to the app (bundle.externalBin). Pinned Chocolatey package: gyan.dev essentials build.
+      - name: ffmpeg sidecar
+        shell: pwsh
+        run: |
+          choco install ffmpeg --version=7.1.1 -y --no-progress
+          $exe = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $exe) { throw "ffmpeg.exe not found in the Chocolatey package" }
+          New-Item -ItemType Directory -Force src-tauri/binaries | Out-Null
+          Copy-Item $exe.FullName src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe
+          & src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe -version | Select-Object -First 1
+
       - run: cargo test --manifest-path src-tauri/Cargo.toml
 
       - uses: tauri-apps/tauri-action@v0

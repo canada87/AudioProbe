@@ -4,8 +4,9 @@ Registratore di call per Windows, compagno di [AudioVault](../AudioVault/CLAUDE.
 audio del PC in un'unica traccia, riconosce quando parte una call e propone di registrare, e consegna
 il file al vault con titolo, tag e partecipanti. Repo: `canada87/AudioProbe`.
 
-**Stato:** scheletro. C'è la finestra con scelta di microfono/speaker e barrette di livello; manca tutto
-il resto (registrazione, overlay, rilevamento call, settings, consegna). Tutto il progetto è in [SPEC.md](SPEC.md).
+**Stato:** la barretta registra (mic + speaker in un mkv AAC nella cartella di lavoro, pausa, stop) e gestisce
+dispositivi e preferiti. Mancano: finestra principale con resoconto e Salva (titolo, tag, partecipanti, JSON
+verso il vault), rilevamento delle call, resto dei settings. Tutto il progetto è in [SPEC.md](SPEC.md).
 
 ## Regole che non si toccano
 - Trascrizione, LLM e archivio stanno **solo nel vault**. AudioProbe registra e basta.
@@ -28,17 +29,25 @@ Tauri 2 + Svelte; Rust con `cpal` (WASAPI) e `rubato`; ffmpeg come sidecar. Rele
   propone il preferito migliore presente. **Mai cambiare dispositivo da soli**: lo decide l'utente.
 - `src-tauri/src/settings.rs` — `settings.json` nella cartella config dell'app; la UI lo legge una volta e
   lo salva intero. Chiavi nuove con `#[serde(default)]`, così i file vecchi si caricano ancora.
-- `src/routes/+page.svelte` — finestra principale (SvelteKit in modalità statica).
+  Ogni stream mette il suo audio (mono 48 kHz) in una coda; ogni 50 ms il thread ne prende la stessa quantità
+  da entrambe (a orologio), le somma e le passa al registratore.
+- `src-tauri/src/mix.rs` — resampler lineare, downmix, `take` (zeri se manca, scarta se in anticipo). Testato.
+- `src-tauri/src/record.rs` — `Recorder` condiviso col monitor (sopravvive al cambio di dispositivo):
+  scrive PCM f32 nello stdin di ffmpeg, che produce AAC/mkv. Stop = chiudere stdin e aspettare ffmpeg.
+- `src/routes/+page.svelte` — la barretta (finestra unica per ora; SvelteKit in modalità statica).
 - `.github/workflows/release.yml` — tag `vX.Y.Z` → installer NSIS nella GitHub Release. La versione deve
   coincidere in `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`, altrimenti la build si ferma.
 
 ## Comandi
+ffmpeg va accanto all'app (`bundle.externalBin`): prima di `tauri dev`/`build` serve il file
+`src-tauri/binaries/ffmpeg-x86_64-pc-windows-msvc.exe` (non versionato; in CI lo mette Chocolatey).
+In locale: copiare il **vero** `ffmpeg.exe` (con scoop: `~/scoop/apps/ffmpeg/current/bin/ffmpeg.exe`, non lo shim).
 ```powershell
 npm install
 npm run tauri dev                                         # app in sviluppo
 npm run check                                             # tipi Svelte/TS
 cargo test --manifest-path src-tauri/Cargo.toml           # test Rust
-cargo test --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture   # prova con i dispositivi veri
+cargo test --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture   # dispositivi veri + ffmpeg/ffprobe su PATH
 ```
 
 ## Insidie

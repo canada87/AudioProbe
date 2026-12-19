@@ -1,13 +1,25 @@
 //! Device listing and the level monitor: mic as an input stream, speaker as WASAPI loopback
 //! (an input stream opened on an output device).
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
+
+use crate::mix::{self, RATE};
+use crate::record::{RecStatus, Recorder};
+
+/// Mono 48 kHz samples from one stream, waiting to be mixed.
+type Queue = Arc<Mutex<VecDeque<f32>>>;
+
+/// The mixer runs this far behind real time, so the device queues have a cushion and rarely run short.
+const MIX_DELAY: f64 = 0.1;
+/// A queue more than this ahead (device clock drifting from ours) loses its oldest samples.
+const MAX_LAG: usize = RATE as usize * 4 / 10;
 
 #[derive(Serialize)]
 pub struct Dev {
@@ -23,11 +35,12 @@ pub struct Devices {
     default_output: Option<String>,
 }
 
-/// Peak of each channel since the last emit, 0..1.
+/// Peak of each channel since the last emit, 0..1, and the recording state (None = not recording).
 #[derive(Serialize, Clone)]
 struct Levels {
     mic: f32,
     speaker: f32,
+    rec: Option<RecStatus>,
 }
 
 /// New Windows default id of each channel that changed (None = unchanged or no default anymore).
@@ -64,7 +77,8 @@ pub fn peak(data: &[f32]) -> f32 {
     data.iter().fold(0.0, |m, s| m.max(s.abs()))
 }
 
-/// Opens and starts a stream that keeps the running peak in `level` (as f32 bits).
+/// Opens and starts a stream that keeps the running peak in `level` (as f32 bits) and pushes its audio,
+/// as mono 48 kHz, into `queue`.
 /// `loopback` = the device is an output and we capture what it plays.
 /// `on_error` gets the errors that stop the stream (device turned off or unplugged), not the harmless ones.
 fn open(
@@ -72,6 +86,7 @@ fn open(
     id: Option<&str>,
     loopback: bool,
     level: Arc<AtomicU32>,
+    queue: Queue,
     mut on_error: impl FnMut(String) + Send + 'static,
 ) -> Result<cpal::Stream, String> {
     let device = match id {
@@ -86,12 +101,16 @@ fn open(
     if config.sample_format() != cpal::SampleFormat::F32 {
         return Err(format!("formato {:?} non gestito", config.sample_format()));
     }
+    let channels = config.channels() as usize;
+    let mut resampler = mix::Linear::new(config.sample_rate());
     let stream = device
         .build_input_stream::<f32, _, _>(
             config.into(),
-            // For non-negative floats the bit patterns sort like the values, so fetch_max on bits works.
             move |data, _| {
+                // For non-negative floats the bit patterns sort like the values, so fetch_max on bits works.
                 level.fetch_max(peak(data).to_bits(), Relaxed);
+                // shortcut: a short lock in the audio callback; swap for a lock-free ring if it ever glitches.
+                resampler.process(&mix::downmix(data, channels), &mut queue.lock().unwrap());
             },
             move |e| match e.kind() {
                 cpal::ErrorKind::Xrun | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::RealtimeDenied => {}
@@ -104,14 +123,17 @@ fn open(
     Ok(stream)
 }
 
-/// (Re)starts the monitor on the given devices (None = Windows default) and emits `levels` every 50 ms.
+/// (Re)starts the monitor on the given devices (None = Windows default): emits `levels` every 50 ms and
+/// feeds the mixed track to the recorder. A running recording carries on across a restart.
 #[tauri::command]
 pub fn start_monitor(
     app: AppHandle,
     state: State<Monitor>,
+    rec: State<Recorder>,
     mic: Option<String>,
     speaker: Option<String>,
 ) -> Result<(), String> {
+    let recorder = rec.inner().clone();
     let mut slot = state.0.lock().unwrap();
     slot.take(); // stops the previous monitor
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
@@ -121,16 +143,17 @@ pub fn start_monitor(
     std::thread::spawn(move || {
         let host = cpal::default_host();
         let (mic_l, spk_l) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
+        let (mic_q, spk_q) = (Queue::default(), Queue::default());
         let report = |what: &'static str| {
             let app = app.clone();
             move |e: String| {
                 app.emit("stream-error", format!("Il {what} non risponde più (spento o scollegato?): {e}")).ok();
             }
         };
-        let streams = open(&host, mic.as_deref(), false, mic_l.clone(), report("microfono"))
+        let streams = open(&host, mic.as_deref(), false, mic_l.clone(), mic_q.clone(), report("microfono"))
             .map_err(|e| format!("microfono: {e}"))
             .and_then(|m| {
-                let s = open(&host, speaker.as_deref(), true, spk_l.clone(), report("speaker"))
+                let s = open(&host, speaker.as_deref(), true, spk_l.clone(), spk_q.clone(), report("speaker"))
                     .map_err(|e| format!("speaker: {e}"))?;
                 Ok((m, s))
             });
@@ -148,10 +171,25 @@ pub fn start_monitor(
         };
         let mut known_ids = ids();
         let mut tick = 0u32;
+        let t0 = Instant::now();
+        let mut mixed_until = 0u64; // samples mixed since t0
         while let Err(mpsc::RecvTimeoutError::Timeout) = stop_rx.recv_timeout(Duration::from_millis(50)) {
+            // The wall clock decides how many samples are due, so a silent loopback (no packets) still
+            // lines up with the mic: it gets zeros.
+            let due = ((t0.elapsed().as_secs_f64() - MIX_DELAY).max(0.0) * RATE as f64) as u64;
+            let n = (due - mixed_until) as usize;
+            mixed_until = due;
+            let a = mix::take(&mut mic_q.lock().unwrap(), n, MAX_LAG);
+            let b = mix::take(&mut spk_q.lock().unwrap(), n, MAX_LAG);
+            let block: Vec<f32> = a.iter().zip(&b).map(|(x, y)| (x + y).clamp(-1.0, 1.0)).collect();
+            let rec = recorder.feed(&block).unwrap_or_else(|e| {
+                app.emit("recording-error", e).ok();
+                None
+            });
             let levels = Levels {
                 mic: f32::from_bits(mic_l.swap(0, Relaxed)),
                 speaker: f32::from_bits(spk_l.swap(0, Relaxed)),
+                rec,
             };
             app.emit("levels", levels).ok();
             // Every 2 s: tell the UI once when Windows switches its default device (e.g. headphones
@@ -200,9 +238,13 @@ mod tests {
     fn opens_default_mic_and_loopback() {
         let host = cpal::default_host();
         let (m, s) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicU32::new(0)));
-        let _mic = open(&host, None, false, m.clone(), |e| eprintln!("{e}")).expect("microfono");
-        let _spk = open(&host, None, true, s.clone(), |e| eprintln!("{e}")).expect("loopback speaker");
+        let q = Queue::default();
+        let _mic = open(&host, None, false, m.clone(), q.clone(), |e| eprintln!("{e}")).expect("microfono");
+        let _spk = open(&host, None, true, s.clone(), Queue::default(), |e| eprintln!("{e}")).expect("loopback speaker");
         std::thread::sleep(Duration::from_secs(1));
         println!("mic {} speaker {}", f32::from_bits(m.load(Relaxed)), f32::from_bits(s.load(Relaxed)));
+        // About one second of mic audio, resampled to 48 kHz.
+        let got = q.lock().unwrap().len();
+        assert!(got > RATE as usize * 8 / 10, "{got} campioni dal microfono");
     }
 }

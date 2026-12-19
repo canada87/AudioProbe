@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { getCurrentWindow, currentMonitor, LogicalSize, PhysicalPosition } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
 
@@ -12,7 +13,9 @@
   // A device the user may want to switch to: the new Windows default, or a preferred device that appeared.
   type Notice = { id: string; preferred: boolean };
 
-  const W = 296; // logical px
+  type Rec = { secs: number; paused: boolean } | null;
+
+  const W = 326; // logical px
   const PREF = { mic: "preferred_mics", speaker: "preferred_speakers" } as const;
   // A channel's signal bar i lights up when the level passes STEPS[i] (% of the -60..0 dB scale).
   const STEPS = [10, 35, 60, 85];
@@ -21,16 +24,45 @@
   let devices = $state<Devices>({ inputs: [], outputs: [], default_input: null, default_output: null });
   let mic = $state("");
   let speaker = $state("");
-  let levels = $state({ mic: 0, speaker: 0 });
+  let levels = $state<{ mic: number; speaker: number; rec: Rec }>({ mic: 0, speaker: 0, rec: null });
+  const rec = $derived(levels.rec);
+  let lastFile = $state(""); // the recording just stopped, until the panel is closed
   let error = $state("");
   let open = $state(false);
   let settings = $state<Settings>({ preferred_mics: [], preferred_speakers: [] });
   // Per channel, waiting for the user to take it or ignore it. We never switch on our own.
   let notices = $state<Partial<Record<Channel, Notice>>>({});
   let contentH = $state(44);
-  const showPanel = $derived(open || !!error || !!notices.mic || !!notices.speaker);
+  const showPanel = $derived(open || !!error || !!lastFile || !!notices.mic || !!notices.speaker);
 
   const pct = (p: number) => Math.max(0, Math.min(100, ((20 * Math.log10(p || 1e-6) + 60) / 60) * 100));
+  const two = (n: number) => String(n).padStart(2, "0");
+  const clock = (s: number) => {
+    const t = Math.floor(s);
+    const hms = t >= 3600 ? [Math.floor(t / 3600), Math.floor(t / 60) % 60, t % 60] : [Math.floor(t / 60), t % 60];
+    return hms.map(two).join(":");
+  };
+
+  // Recording commands: the state shown comes back from Rust with every `levels` event.
+  async function call(cmd: string, args?: Record<string, unknown>) {
+    try {
+      return await invoke<string>(cmd, args);
+    } catch (e) {
+      error = String(e);
+    }
+  }
+  async function recStart() {
+    lastFile = "";
+    await call("start_recording");
+  }
+  async function recStop() {
+    const path = await call("stop_recording");
+    if (path) lastFile = path;
+  }
+  async function quit() {
+    if (rec) await recStop(); // close the file properly before leaving
+    win.close();
+  }
 
   async function start() {
     error = "";
@@ -107,7 +139,8 @@
       start();
     })();
     const unlisten = [
-      listen<{ mic: number; speaker: number }>("levels", (e) => (levels = e.payload)),
+      listen<{ mic: number; speaker: number; rec: Rec }>("levels", (e) => (levels = e.payload)),
+      listen<string>("recording-error", (e) => (error = e.payload)),
       // The chosen device stopped (turned off, unplugged): show it, the user picks another one.
       listen<string>("stream-error", (e) => {
         error = e.payload;
@@ -145,8 +178,9 @@
 
 <div bind:offsetHeight={contentH}>
 <div class="pill" data-tauri-drag-region>
-  <span class="dot" title="In ascolto" data-tauri-drag-region></span>
-  <span class="time" data-tauri-drag-region>00:00</span>
+  <span class="dot" class:recording={rec && !rec.paused} class:paused={rec?.paused}
+    title={rec ? (rec.paused ? "In pausa" : "Sta registrando") : "In ascolto"} data-tauri-drag-region></span>
+  <span class="time" class:live={rec} data-tauri-drag-region>{clock(rec?.secs ?? 0)}</span>
   <span class="sep"></span>
 
   <span class="channel" title="Microfono" data-tauri-drag-region>
@@ -159,10 +193,23 @@
   </span>
   <span class="sep"></span>
 
-  <!-- Recording is the next step: the controls are here to fix the layout. -->
-  <button class="rec" aria-label="Registra" title="Registrazione: non ancora disponibile" disabled>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" /></svg>
-  </button>
+  {#if rec}
+    <button aria-label={rec.paused ? "Riprendi" : "Pausa"} title={rec.paused ? "Riprendi" : "Pausa"}
+      onclick={() => call("pause_recording", { paused: !rec.paused })}>
+      {#if rec.paused}
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="solid"><path d="M8 5v14l11-7z" /></svg>
+      {:else}
+        <svg viewBox="0 0 24 24" aria-hidden="true" class="solid"><rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" /></svg>
+      {/if}
+    </button>
+    <button aria-label="Stop" title="Stop" onclick={recStop}>
+      <svg viewBox="0 0 24 24" aria-hidden="true" class="solid"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
+    </button>
+  {:else}
+    <button class="rec" aria-label="Registra" title="Registra" onclick={recStart}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" /></svg>
+    </button>
+  {/if}
   <button class="icon" aria-label="Dispositivi e opzioni" aria-expanded={open} onclick={() => (open = !open)}>
     <svg viewBox="0 0 24 24" aria-hidden="true" class:flip={open}><path d="m6 9 6 6 6-6" /></svg>
   </button>
@@ -220,12 +267,22 @@
 
 {#if showPanel}
   <div class="panel">
+    {#if lastFile}
+      <!-- Until the main window exists, the file just stays in the working folder. -->
+      <div class="done" role="status">
+        <span>Registrazione chiusa: <b>{lastFile.split(/[\\/]/).pop()}</b></span>
+        <span class="actions">
+          <button onclick={() => revealItemInDir(lastFile)}>Mostra nella cartella</button>
+          <button onclick={() => (lastFile = "")}>Chiudi</button>
+        </span>
+      </div>
+    {/if}
     {@render notice("mic", "microfono")}
     {@render notice("speaker", "speaker")}
     <div class="field">{@render chooser("mic", "Microfono", devices.default_input)}</div>
     <div class="field">{@render chooser("speaker", "Speaker", devices.default_output)}</div>
     {#if error}<p class="error">{error}</p>{/if}
-    <button class="quit" onclick={() => win.close()}>Esci da AudioProbe</button>
+    <button class="quit" onclick={quit}>{rec ? "Ferma la registrazione ed esci" : "Esci da AudioProbe"}</button>
   </div>
 {/if}
 </div>
@@ -259,11 +316,35 @@
     border-radius: 50%;
     background: #64748b;
   }
+  .dot.recording {
+    background: #f43f5e;
+    animation: pulse 1.4s ease-in-out infinite;
+  }
+  .dot.paused {
+    background: #f59e0b;
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot.recording {
+      animation: none;
+    }
+  }
   .time {
     font-variant-numeric: tabular-nums;
     font-weight: 600;
     color: #94a3b8;
     min-width: 38px;
+  }
+  .time.live {
+    color: #e2e8f0;
+  }
+  svg.solid {
+    fill: currentColor;
+    stroke: none;
   }
   .sep {
     width: 1px;
@@ -399,7 +480,27 @@
     color: #fde68a;
     font-size: 12px;
   }
-  .notice .actions {
+  .done {
+    display: grid;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid #0f766e;
+    border-radius: 8px;
+    background: #0d2422;
+    color: #99f6e4;
+    font-size: 12px;
+    word-break: break-all;
+  }
+  .done button {
+    width: auto;
+    height: 24px;
+    padding: 0 10px;
+    font: inherit;
+    color: #99f6e4;
+    background: #123532;
+  }
+  .notice .actions,
+  .done .actions {
     display: flex;
     gap: 6px;
   }
