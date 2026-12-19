@@ -6,8 +6,8 @@ il file al vault con titolo, tag e partecipanti. Repo: `canada87/AudioProbe`.
 
 **Stato:** la barretta registra (mic + speaker in un mkv AAC nella cartella di lavoro, pausa, stop) e gestisce
 dispositivi e preferiti. La finestra principale elenca le registrazioni, modifica titolo/tag/partecipanti
-(suggerimenti dal vault) e consegna con Salva (JSON + audio). Mancano: rilevamento delle call (con proposta
-di stop a fine call), avviso di silenzio, autostart. Tutto il progetto è in [SPEC.md](SPEC.md).
+(suggerimenti dal vault) e consegna con Salva (JSON + audio). Il riconoscimento delle call propone di
+registrare e, a fine call, di fermare (mai da solo). Mancano: avviso di silenzio, autostart. Tutto il progetto è in [SPEC.md](SPEC.md).
 
 ## Regole che non si toccano
 - Trascrizione, LLM e archivio stanno **solo nel vault**. AudioProbe registra e basta.
@@ -39,6 +39,11 @@ Tauri 2 + Svelte; Rust con `cpal` (WASAPI) e `rubato`; ffmpeg come sidecar. Rele
 - `src-tauri/src/library.rs` — storico (`history.json` nella cartella config) e Salva: scrive `<base>.json`,
   poi l'audio come `.part` (copia, o remux in mp4 con ffmpeg) e lo rinomina; poi cancella la copia locale.
   `list_recordings` ripesca i file rimasti nella cartella di lavoro (crash) e salta quello in registrazione.
+- `src-tauri/src/calls.rs` — riconoscimento call (provato con Teams nuovo: `ms-teams.exe`; il titolo sta su un
+  altro processo con lo stesso exe, per questo si cercano le finestre per exe): ogni 2 s le sessioni WASAPI di cattura attive (chi usa un
+  microfono adesso), confrontate con `call_apps`; evento `call` ({app} o null) a ogni giro. `Calls::current`
+  dà app e titolo finestra al via della registrazione. Il registro `ConsentStore` **non** funziona più su
+  questo Windows: non tornarci.
 - `src/routes/+page.svelte` — la barretta (finestra `main`). `src/routes/home/+page.svelte` — finestra
   principale (`home`, nascosta all'avvio; chiuderla la nasconde, `quit` chiude l'app). SvelteKit statico con
   `prerender`: un html per finestra. I settings li salvano entrambe le finestre: ognuna rilegge il file e
@@ -56,6 +61,7 @@ npm run tauri dev                                         # app in sviluppo
 npm run check                                             # tipi Svelte/TS
 cargo test --manifest-path src-tauri/Cargo.toml           # test Rust
 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture   # dispositivi veri + ffmpeg/ffprobe su PATH
+cargo test --manifest-path src-tauri/Cargo.toml print_mic_sessions -- --ignored --nocapture   # chi usa il microfono ora, con titoli finestra
 ```
 
 ## Insidie

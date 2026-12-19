@@ -36,19 +36,22 @@ Decisioni prese con l'utente il 2026-12-19.
   dispositivo sbagliato.
 
 ### Riconoscimento della call
-- Ogni 2 s si legge nel registro quali app stanno usando il microfono:
-  `HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone`
-  (sottochiavi `NonPackaged\<percorso exe>` e app pacchettizzate come Teams nuovo;
-  `LastUsedTimeStop = 0` → in uso adesso). Si ignora AudioProbe stesso.
-- Se l'app è nella lista da sorvegliare (default: Teams, Zoom, Webex, browser) e non si sta già
+- Ogni 2 s si chiede a Windows quali processi stanno catturando da un microfono **adesso**: sessioni
+  audio WASAPI attive su tutti i dispositivi di cattura (`IAudioSessionManager2`), con il pid del processo.
+  Si ignora AudioProbe stesso.
+  (La SPEC prevedeva le chiavi di registro `CapabilityAccessManager\ConsentStore\microphone`: sul PC
+  dell'utente, Windows 11 build 26300, non si aggiornano più dal 2026-10-15. Abbandonate il 2026-12-19.)
+- Se il nome dell'eseguibile contiene una delle app da sorvegliare (default: `teams`, `zoom`,
+  `ciscocollabhost`/`atmgr`/`webex` per Webex, `chrome`, `msedge`, `firefox`, `zen`) e non si sta già
   registrando → l'overlay propone "Registrare?". Rifiutato → non ripropone finché quella call non finisce.
 - Fine della call (l'app rilascia il mic) mentre si registra → l'overlay propone lo stop, non lo fa da solo
   (confermato con l'utente il 2026-12-19: la stessa regola dei dispositivi, Probe propone e l'utente decide).
 - Interruttore nei settings per spegnere il riconoscimento.
 
 ### Titolo e partecipanti
-- **Titolo**: dal titolo della finestra dell'app della call (Teams nuovo: `Nome riunione | Microsoft Teams`;
-  Meet/browser: titolo della scheda). Precompilato, sempre modificabile.
+- **Titolo**: al via della registrazione, il titolo della finestra del processo della call (quella in primo
+  piano se è sua, altrimenti la prima), senza il nome dell'app (`… | Microsoft Teams`, `… - Google Chrome`).
+  Precompilato, sempre modificabile. Nel JSON va anche `app` (la parola della lista che ha riconosciuto la call).
 - **Partecipanti**: v1 **a mano**, con suggerimenti dai contatti del vault (se configurato).
   Lettura automatica della lista partecipanti di Teams (UI Automation): esperimento dopo la v1,
   fragile perché si rompe con gli aggiornamenti di Teams.
@@ -159,4 +162,6 @@ formati diversi da mkv/mp4, macOS/Linux.
 ## Da verificare per primo (prototipo)
 - Loopback `cpal` con le cuffie/dispositivi reali dell'utente, anche cambiando dispositivo a registrazione in corso.
 - Deriva tra i clock di mic e speaker su una call di 1 h (mix ancora allineato?).
-- Chiave di registro e titolo finestra del Teams nuovo sul PC aziendale.
+- Sessioni audio e titolo finestra del Teams nuovo sul PC aziendale (sonda: `cargo test print_mic_sessions
+  -- --ignored --nocapture` durante una call). Se l'audio di Teams girasse in un processo WebView2
+  (`msedgewebview2.exe`) il nome dell'exe non conterrebbe "teams".

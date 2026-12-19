@@ -18,6 +18,10 @@ pub struct Settings {
     pub format: String,
     /// Empty = no vault; only read from (tag and contact suggestions).
     vault_url: String,
+    /// Propose recording when a watched app starts using a microphone.
+    pub call_detection: bool,
+    /// Matched against the exe name of the processes using the microphone, in priority order.
+    pub call_apps: Vec<String>,
 }
 
 impl Default for Settings {
@@ -28,6 +32,11 @@ impl Default for Settings {
             dest_dir: String::new(),
             format: "mkv".into(),
             vault_url: String::new(),
+            call_detection: true,
+            // Webex = CiscoCollabHost / atmgr; the browsers cover Meet and the web versions.
+            call_apps: ["teams", "zoom", "ciscocollabhost", "atmgr", "webex", "chrome", "msedge", "firefox", "zen"]
+                .map(String::from)
+                .into(),
         }
     }
 }
@@ -67,5 +76,6 @@ mod tests {
         assert_eq!(s.preferred_mics, ["a"]);
         assert!(s.preferred_speakers.is_empty());
         assert_eq!(s.format, "mkv");
+        assert!(s.call_detection && s.call_apps.contains(&"teams".into()));
     }
 }

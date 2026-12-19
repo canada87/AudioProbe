@@ -1,4 +1,5 @@
 mod audio;
+mod calls;
 mod library;
 mod mix;
 mod record;
@@ -29,6 +30,11 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(audio::Monitor::default())
         .manage(record::Recorder::default())
+        .manage(calls::Calls::default())
+        .setup(|app| {
+            calls::start(app.handle().clone(), app.state::<calls::Calls>().inner().clone());
+            Ok(())
+        })
         // Closing the main window only hides it: the app lives in the overlay.
         .on_window_event(|w, e| {
             if let WindowEvent::CloseRequested { api, .. } = e {

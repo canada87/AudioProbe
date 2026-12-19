@@ -12,19 +12,28 @@
     started_at: string | null;
     ended_at: string | null;
     secs: number | null;
+    app: string | null;
     title: string;
     tags: string[];
     participants: Participant[];
     saved_to: string | null;
   };
-  type Settings = { dest_dir: string; format: string; vault_url: string; [k: string]: unknown };
+  type Settings = {
+    dest_dir: string;
+    format: string;
+    vault_url: string;
+    call_detection: boolean;
+    call_apps: string[];
+    [k: string]: unknown;
+  };
   type Contact = { name: string; email: string | null };
 
   let tab = $state<"list" | "settings">("list");
   let entries = $state<Entry[]>([]);
   let selected = $state<string | null>(null);
   const sel = $derived(entries.find((e) => e.base === selected));
-  let settings = $state<Settings>({ dest_dir: "", format: "mkv", vault_url: "" });
+  let settings = $state<Settings>({ dest_dir: "", format: "mkv", vault_url: "", call_detection: true, call_apps: [] });
+  let appsText = $state("");
   let error = $state("");
   let busy = $state(false);
   let tagDraft = $state("");
@@ -124,7 +133,14 @@
     await run(async () => {
       const current = await invoke<Settings>("get_settings");
       await invoke("save_settings", {
-        settings: { ...current, dest_dir: settings.dest_dir.trim(), format: settings.format, vault_url: settings.vault_url.trim() },
+        settings: {
+          ...current,
+          dest_dir: settings.dest_dir.trim(),
+          format: settings.format,
+          vault_url: settings.vault_url.trim(),
+          call_detection: settings.call_detection,
+          call_apps: appsText.split(",").map((a) => a.trim().toLowerCase()).filter(Boolean),
+        },
       });
     });
   }
@@ -163,6 +179,7 @@
   onMount(() => {
     (async () => {
       settings = await invoke<Settings>("get_settings");
+      appsText = settings.call_apps.join(", ");
       await reload();
       loadVault();
     })();
@@ -220,7 +237,7 @@
         {@const locked = !!sel.saved_to}
         <h1>{w.day}, {w.time}</h1>
         <p class="meta">
-          Durata {duration(sel.secs)} · file <code>{sel.base}</code>
+          Durata {duration(sel.secs)}{sel.app ? ` · call su ${sel.app}` : ""} · file <code>{sel.base}</code>
           {#if !locked}<button class="link" onclick={() => play(sel)}>Riascolta</button>{/if}
         </p>
 
@@ -296,6 +313,14 @@
       <button onclick={loadVault}>Prova</button>
     </div>
     {#if vaultStatus}<p class="hint">{vaultStatus}</p>{/if}
+
+    <label class="check">
+      <input type="checkbox" bind:checked={settings.call_detection} onchange={saveSettings} />
+      Riconosci le call e proponi di registrare (e di fermare quando finiscono)
+    </label>
+    <label for="apps">App da sorvegliare</label>
+    <p class="hint">Parti del nome dell'eseguibile, separate da virgole, in ordine di priorità. I browser coprono Meet e le versioni web.</p>
+    <input id="apps" bind:value={appsText} onchange={saveSettings} disabled={!settings.call_detection} />
   </main>
 {/if}
 
@@ -482,6 +507,14 @@
     border-radius: 6px;
     padding: 6px 8px;
     min-width: 0;
+  }
+  .check {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-top: 16px;
+    font-size: 14px;
+    color: #e2e8f0;
   }
   input:disabled {
     color: #94a3b8;

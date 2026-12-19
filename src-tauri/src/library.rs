@@ -28,6 +28,8 @@ pub struct Entry {
     pub started_at: Option<String>, // RFC 3339; None for files found after a crash
     pub ended_at: Option<String>,
     pub secs: Option<f64>,
+    /// The call app detected when the recording started ("teams", "zoom"…).
+    pub app: Option<String>,
     pub title: String,
     pub tags: Vec<String>,
     pub participants: Vec<Participant>,
@@ -158,7 +160,7 @@ fn sidecar(e: &Entry) -> serde_json::Value {
     if !people.is_empty() {
         v["participants"] = json!(people);
     }
-    for (k, x) in [("started_at", &e.started_at), ("ended_at", &e.ended_at)] {
+    for (k, x) in [("app", &e.app), ("started_at", &e.started_at), ("ended_at", &e.ended_at)] {
         if let Some(x) = x {
             v[k] = json!(x);
         }

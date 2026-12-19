@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
+use crate::calls::Calls;
 use crate::library::{self, Entry};
 use crate::mix::RATE;
 
@@ -20,6 +21,8 @@ pub struct Recording {
     paused: bool,
     samples: u64, // written to the file, pauses excluded
     started: chrono::DateTime<chrono::Local>,
+    app: Option<String>,   // call detected at the start, if any
+    title: Option<String>, // its window title, as the proposed title
 }
 
 /// Shared with the monitor thread that feeds it, so it survives monitor restarts (device changes).
@@ -83,7 +86,7 @@ fn finish(r: Recording) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub fn start_recording(app: AppHandle, rec: State<Recorder>) -> Result<(), String> {
+pub fn start_recording(app: AppHandle, rec: State<Recorder>, calls: State<Calls>) -> Result<(), String> {
     let mut slot = rec.0.lock().unwrap();
     if slot.is_some() {
         return Err("Sta già registrando".into());
@@ -103,7 +106,8 @@ pub fn start_recording(app: AppHandle, rec: State<Recorder>) -> Result<(), Strin
         .spawn()
         .map_err(|e| format!("Non riesco ad avviare ffmpeg: {e}"))?;
     let stdin = child.stdin.take().unwrap();
-    *slot = Some(Recording { child, stdin, path, paused: false, samples: 0, started });
+    let (call_app, title) = calls.current();
+    *slot = Some(Recording { child, stdin, path, paused: false, samples: 0, started, app: call_app, title });
     Ok(())
 }
 
@@ -124,6 +128,8 @@ pub async fn stop_recording(app: AppHandle, rec: State<'_, Recorder>) -> Result<
         started_at: Some(r.started.to_rfc3339()),
         ended_at: Some(chrono::Local::now().to_rfc3339()),
         secs: Some(r.samples as f64 / RATE as f64),
+        app: r.app.clone(),
+        title: r.title.clone().unwrap_or_default(),
         ..Default::default()
     };
     let path = finish(r)?;
@@ -149,7 +155,7 @@ mod tests {
             .spawn()
             .unwrap();
         let stdin = child.stdin.take().unwrap();
-        let rec = Recorder(Arc::new(Mutex::new(Some(Recording { child, stdin, path: path.clone(), paused: false, samples: 0, started: chrono::Local::now() }))));
+        let rec = Recorder(Arc::new(Mutex::new(Some(Recording { child, stdin, path: path.clone(), paused: false, samples: 0, started: chrono::Local::now(), app: None, title: None }))));
         let tone: Vec<f32> = (0..RATE).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 0.3).collect();
         rec.feed(&tone).unwrap();
         rec.0.lock().unwrap().as_mut().unwrap().paused = true;

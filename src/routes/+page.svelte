@@ -13,6 +13,11 @@
   type Notice = { id: string; preferred: boolean };
 
   type Rec = { secs: number; paused: boolean } | null;
+  const APP_NAMES: Record<string, string> = {
+    teams: "Teams", zoom: "Zoom", ciscocollabhost: "Webex", atmgr: "Webex", webex: "Webex",
+    chrome: "Chrome", msedge: "Edge", firefox: "Firefox", zen: "Zen",
+  };
+  const appName = (a: string) => APP_NAMES[a] ?? a;
 
   const W = 326; // logical px
   const PREF = { mic: "preferred_mics", speaker: "preferred_speakers" } as const;
@@ -31,7 +36,13 @@
   // Per channel, waiting for the user to take it or ignore it. We never switch on our own.
   let notices = $state<Partial<Record<Channel, Notice>>>({});
   let contentH = $state(44);
-  const showPanel = $derived(open || !!error || !!notices.mic || !!notices.speaker);
+  // Call detection only proposes: start when a call begins, stop when it ends. The user decides.
+  let callApp = $state<string | null>(null);
+  let declined = $state(false); // "No" to this call: not asked again until it ends
+  let callEnded = $state<string | null>(null); // the call ended while recording
+  const proposeStart = $derived(!!callApp && !rec && !declined);
+  const proposeStop = $derived(!!callEnded && !!rec);
+  const showPanel = $derived(open || !!error || !!notices.mic || !!notices.speaker || proposeStart || proposeStop);
 
   const pct = (p: number) => Math.max(0, Math.min(100, ((20 * Math.log10(p || 1e-6) + 60) / 60) * 100));
   const two = (n: number) => String(n).padStart(2, "0");
@@ -50,7 +61,14 @@
     }
   }
   // Stopping opens the main window on the new recording (title, tags, participants, Save).
-  const recStop = () => call("stop_recording");
+  async function recStart() {
+    callEnded = null;
+    await call("start_recording");
+  }
+  async function recStop() {
+    callEnded = null;
+    await call("stop_recording");
+  }
   async function quit() {
     if (rec) await recStop(); // close the file properly before leaving
     invoke("quit"); // the main window is only hidden: leave the whole app
@@ -135,6 +153,15 @@
     const unlisten = [
       listen<{ mic: number; speaker: number; rec: Rec }>("levels", (e) => (levels = e.payload)),
       listen<string>("recording-error", (e) => (error = e.payload)),
+      listen<{ app: string } | null>("call", (e) => {
+        const was = callApp;
+        callApp = e.payload?.app ?? null;
+        if (callApp) callEnded = null;
+        else {
+          declined = false;
+          if (was && rec) callEnded = was;
+        }
+      }),
       // The chosen device stopped (turned off, unplugged): show it, the user picks another one.
       listen<string>("stream-error", (e) => {
         error = e.payload;
@@ -200,7 +227,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true" class="solid"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
     </button>
   {:else}
-    <button class="rec" aria-label="Registra" title="Registra" onclick={() => call("start_recording")}>
+    <button class="rec" aria-label="Registra" title="Registra" onclick={recStart}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" /></svg>
     </button>
   {/if}
@@ -261,6 +288,24 @@
 
 {#if showPanel}
   <div class="panel">
+    {#if proposeStart}
+      <div class="propose" role="alert">
+        <span>Call in corso su <b>{appName(callApp!)}</b>. Registrare?</span>
+        <span class="actions">
+          <button class="go" onclick={recStart}>Registra</button>
+          <button onclick={() => (declined = true)}>No</button>
+        </span>
+      </div>
+    {/if}
+    {#if proposeStop}
+      <div class="propose" role="alert">
+        <span>La call su <b>{appName(callEnded!)}</b> sembra finita. Fermare la registrazione?</span>
+        <span class="actions">
+          <button class="go" onclick={recStop}>Ferma</button>
+          <button onclick={() => (callEnded = null)}>Continua</button>
+        </span>
+      </div>
+    {/if}
     {@render notice("mic", "microfono")}
     {@render notice("speaker", "speaker")}
     <div class="field">{@render chooser("mic", "Microfono", devices.default_input)}</div>
@@ -467,6 +512,28 @@
     color: #fde68a;
     font-size: 12px;
   }
+  .propose {
+    display: grid;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid #0f766e;
+    border-radius: 8px;
+    background: #0d2422;
+    color: #ccfbf1;
+    font-size: 12px;
+  }
+  .propose button {
+    width: auto;
+    height: 24px;
+    padding: 0 10px;
+    font: inherit;
+    color: #ccfbf1;
+    background: #123532;
+  }
+  .propose button.go {
+    background: #0f766e;
+  }
+  .propose .actions,
   .notice .actions {
     display: flex;
     gap: 6px;
