@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Source of every app icon: regenerate with `npx tauri icon app-icon.svg`. Sibling of AudioVault's favicon.svg. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1e2a3b"/>
+      <stop offset="1" stop-color="#0f1620"/>
+    </linearGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="216" fill="url(#bg)"/>
+  <g fill="#2dd4bf">
+    <rect x="236" y="402" width="72" height="220" rx="36"/>
+    <rect x="356" y="302" width="72" height="420" rx="36"/>
+    <rect x="476" y="202" width="72" height="620" rx="36"/>
+    <rect x="596" y="332" width="72" height="360" rx="36"/>
+    <rect x="716" y="412" width="72" height="200" rx="36"/>
+  </g>
+  <circle cx="768" cy="256" r="104" fill="#f43f5e" stroke="#16202d" stroke-width="32"/>
+</svg>
