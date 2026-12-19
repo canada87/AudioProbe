@@ -42,7 +42,8 @@ Decisioni prese con l'utente il 2026-12-19.
   `LastUsedTimeStop = 0` → in uso adesso). Si ignora AudioProbe stesso.
 - Se l'app è nella lista da sorvegliare (default: Teams, Zoom, Webex, browser) e non si sta già
   registrando → l'overlay propone "Registrare?". Rifiutato → non ripropone finché quella call non finisce.
-- Fine della call (l'app rilascia il mic) mentre si registra → l'overlay propone lo stop, non lo fa da solo.
+- Fine della call (l'app rilascia il mic) mentre si registra → l'overlay propone lo stop, non lo fa da solo
+  (confermato con l'utente il 2026-12-19: la stessa regola dei dispositivi, Probe propone e l'utente decide).
 - Interruttore nei settings per spegnere il riconoscimento.
 
 ### Titolo e partecipanti
@@ -67,7 +68,11 @@ le due barrette. Diventa la proposta "Registrare?" quando parte una call.
   ricompaiono qui.
 - **Salvata** = consegnata alla cartella di destinazione. Da qui in poi si modifica **nel vault**
   (link al vault se l'URL è configurato). Prima del salvataggio comanda Probe, dopo comanda il vault.
-- Storico in un file JSON locale (`%APPDATA%\AudioProbe\history.json`), niente database.
+- Allo stop la finestra principale si apre sulla registrazione appena chiusa. Le modifiche si salvano
+  nello storico mentre si scrive; "Riascolta" apre il file locale nel lettore di Windows.
+- Dopo il Salva la copia locale si cancella.
+- Storico in un file JSON locale (`%APPDATA%\com.canada87.audioprobe\history.json`), niente database.
+- Chiudere la finestra principale la nasconde soltanto; si esce dall'app dalla barretta.
 
 ### Settings (`%APPDATA%\com.canada87.audioprobe\settings.json`)
 | Chiave | Default |
@@ -116,7 +121,8 @@ lo aggiunge il vault quando rinomina il file.
 Tutti i campi tranne `version` sono facoltativi. Senza vault il JSON resta lì come scheda della registrazione.
 
 Il vault, se configurato, si usa **solo in lettura**: `GET /api/tags` e `GET /api/contacts` per i
-suggerimenti, con cache locale per quando è irraggiungibile. Nessuna scrittura via API (le API del vault
+suggerimenti, con cache locale per quando è irraggiungibile (chiamate fatte dalla finestra: il vault
+ha CORS aperto). Nessuna scrittura via API (le API del vault
 non hanno autenticazione).
 
 ## Modifiche ad AudioVault (lavoro nel repo AudioVault)

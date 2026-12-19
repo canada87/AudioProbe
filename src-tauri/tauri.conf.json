@@ -21,6 +21,16 @@
         "transparent": true,
         "alwaysOnTop": true,
         "shadow": false
+      },
+      {
+        "label": "home",
+        "title": "AudioProbe",
+        "url": "/home",
+        "width": 920,
+        "height": 640,
+        "minWidth": 640,
+        "minHeight": 420,
+        "visible": false
       }
     ],
     "security": {

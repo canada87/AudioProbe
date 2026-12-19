@@ -5,8 +5,9 @@ audio del PC in un'unica traccia, riconosce quando parte una call e propone di r
 il file al vault con titolo, tag e partecipanti. Repo: `canada87/AudioProbe`.
 
 **Stato:** la barretta registra (mic + speaker in un mkv AAC nella cartella di lavoro, pausa, stop) e gestisce
-dispositivi e preferiti. Mancano: finestra principale con resoconto e Salva (titolo, tag, partecipanti, JSON
-verso il vault), rilevamento delle call, resto dei settings. Tutto il progetto è in [SPEC.md](SPEC.md).
+dispositivi e preferiti. La finestra principale elenca le registrazioni, modifica titolo/tag/partecipanti
+(suggerimenti dal vault) e consegna con Salva (JSON + audio). Mancano: rilevamento delle call (con proposta
+di stop a fine call), avviso di silenzio, autostart. Tutto il progetto è in [SPEC.md](SPEC.md).
 
 ## Regole che non si toccano
 - Trascrizione, LLM e archivio stanno **solo nel vault**. AudioProbe registra e basta.
@@ -27,14 +28,21 @@ Tauri 2 + Svelte; Rust con `cpal` (WASAPI) e `rubato`; ffmpeg come sidecar. Rele
   thread controlla i predefiniti di Windows e, se cambiano, emette `default-changed` una volta: la UI mostra
   un avviso ("Usa questo" / "Ignora"). Se cambia l'elenco dei dispositivi emette `devices-changed` e la UI
   propone il preferito migliore presente. **Mai cambiare dispositivo da soli**: lo decide l'utente.
-- `src-tauri/src/settings.rs` — `settings.json` nella cartella config dell'app; la UI lo legge una volta e
-  lo salva intero. Chiavi nuove con `#[serde(default)]`, così i file vecchi si caricano ancora.
   Ogni stream mette il suo audio (mono 48 kHz) in una coda; ogni 50 ms il thread ne prende la stessa quantità
   da entrambe (a orologio), le somma e le passa al registratore.
+- `src-tauri/src/settings.rs` — `settings.json` nella cartella config dell'app (preferiti, destinazione,
+  formato, URL del vault); si salva intero. Chiavi nuove con `#[serde(default)]` (o nel `Default` a mano),
+  così i file vecchi si caricano ancora.
 - `src-tauri/src/mix.rs` — resampler lineare, downmix, `take` (zeri se manca, scarta se in anticipo). Testato.
 - `src-tauri/src/record.rs` — `Recorder` condiviso col monitor (sopravvive al cambio di dispositivo):
   scrive PCM f32 nello stdin di ffmpeg, che produce AAC/mkv. Stop = chiudere stdin e aspettare ffmpeg.
-- `src/routes/+page.svelte` — la barretta (finestra unica per ora; SvelteKit in modalità statica).
+- `src-tauri/src/library.rs` — storico (`history.json` nella cartella config) e Salva: scrive `<base>.json`,
+  poi l'audio come `.part` (copia, o remux in mp4 con ffmpeg) e lo rinomina; poi cancella la copia locale.
+  `list_recordings` ripesca i file rimasti nella cartella di lavoro (crash) e salta quello in registrazione.
+- `src/routes/+page.svelte` — la barretta (finestra `main`). `src/routes/home/+page.svelte` — finestra
+  principale (`home`, nascosta all'avvio; chiuderla la nasconde, `quit` chiude l'app). SvelteKit statico con
+  `prerender`: un html per finestra. I settings li salvano entrambe le finestre: ognuna rilegge il file e
+  cambia solo le sue chiavi.
 - `.github/workflows/release.yml` — tag `vX.Y.Z` → installer NSIS nella GitHub Release. La versione deve
   coincidere in `package.json`, `src-tauri/Cargo.toml` e `src-tauri/tauri.conf.json`, altrimenti la build si ferma.
 

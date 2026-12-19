@@ -8,8 +8,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
+use crate::library::{self, Entry};
 use crate::mix::RATE;
 
 pub struct Recording {
@@ -18,6 +19,7 @@ pub struct Recording {
     path: PathBuf,
     paused: bool,
     samples: u64, // written to the file, pauses excluded
+    started: chrono::DateTime<chrono::Local>,
 }
 
 /// Shared with the monitor thread that feeds it, so it survives monitor restarts (device changes).
@@ -46,10 +48,16 @@ impl Recorder {
         }
         Ok(Some(RecStatus { secs: r.samples as f64 / RATE as f64, paused: r.paused }))
     }
+
+    /// File name (without extension) of the recording in progress, if any.
+    pub fn current_base(&self) -> Option<String> {
+        let slot = self.0.lock().unwrap();
+        Some(slot.as_ref()?.path.file_stem()?.to_string_lossy().into_owned())
+    }
 }
 
 /// The ffmpeg bundled next to our exe (installer); in development the one on PATH.
-fn ffmpeg() -> Command {
+pub fn ffmpeg() -> Command {
     let bundled = std::env::current_exe()
         .ok()
         .and_then(|p| Some(p.parent()?.join("ffmpeg.exe")))
@@ -80,10 +88,11 @@ pub fn start_recording(app: AppHandle, rec: State<Recorder>) -> Result<(), Strin
     if slot.is_some() {
         return Err("Sta già registrando".into());
     }
-    let dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?.join("in-corso");
+    let dir = library::work_dir(&app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     // The only name AudioVault accepts: start time, local clock.
-    let path = dir.join(format!("{}.mkv", chrono::Local::now().format("%Y-%m-%d %H-%M-%S")));
+    let started = chrono::Local::now();
+    let path = dir.join(format!("{}.mkv", started.format("%Y-%m-%d %H-%M-%S")));
     let mut child = ffmpeg()
         .args(["-hide_banner", "-loglevel", "error", "-f", "f32le", "-ar", &RATE.to_string(), "-ac", "1"])
         .args(["-i", "pipe:0", "-c:a", "aac", "-b:a", "96k", "-y"])
@@ -94,7 +103,7 @@ pub fn start_recording(app: AppHandle, rec: State<Recorder>) -> Result<(), Strin
         .spawn()
         .map_err(|e| format!("Non riesco ad avviare ffmpeg: {e}"))?;
     let stdin = child.stdin.take().unwrap();
-    *slot = Some(Recording { child, stdin, path, paused: false, samples: 0 });
+    *slot = Some(Recording { child, stdin, path, paused: false, samples: 0, started });
     Ok(())
 }
 
@@ -105,11 +114,22 @@ pub fn pause_recording(rec: State<Recorder>, paused: bool) -> Result<(), String>
     Ok(())
 }
 
-/// Returns the path of the finished file. Async so the wait for ffmpeg does not block the UI thread.
+/// Closes the file, adds it to the history as "to save" and opens the main window on it.
+/// Async so the wait for ffmpeg does not block the UI thread.
 #[tauri::command]
-pub async fn stop_recording(rec: State<'_, Recorder>) -> Result<String, String> {
+pub async fn stop_recording(app: AppHandle, rec: State<'_, Recorder>) -> Result<String, String> {
     let r = rec.0.lock().unwrap().take().ok_or("Nessuna registrazione in corso")?;
-    finish(r)
+    let entry = Entry {
+        base: r.path.file_stem().unwrap().to_string_lossy().into_owned(),
+        started_at: Some(r.started.to_rfc3339()),
+        ended_at: Some(chrono::Local::now().to_rfc3339()),
+        secs: Some(r.samples as f64 / RATE as f64),
+        ..Default::default()
+    };
+    let path = finish(r)?;
+    library::add(&app, entry)?;
+    crate::show_home(app);
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -129,7 +149,7 @@ mod tests {
             .spawn()
             .unwrap();
         let stdin = child.stdin.take().unwrap();
-        let rec = Recorder(Arc::new(Mutex::new(Some(Recording { child, stdin, path: path.clone(), paused: false, samples: 0 }))));
+        let rec = Recorder(Arc::new(Mutex::new(Some(Recording { child, stdin, path: path.clone(), paused: false, samples: 0, started: chrono::Local::now() }))));
         let tone: Vec<f32> = (0..RATE).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 0.3).collect();
         rec.feed(&tone).unwrap();
         rec.0.lock().unwrap().as_mut().unwrap().paused = true;

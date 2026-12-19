@@ -1,7 +1,6 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
-  import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import { getCurrentWindow, currentMonitor, LogicalSize, PhysicalPosition } from "@tauri-apps/api/window";
   import { onMount } from "svelte";
 
@@ -26,14 +25,13 @@
   let speaker = $state("");
   let levels = $state<{ mic: number; speaker: number; rec: Rec }>({ mic: 0, speaker: 0, rec: null });
   const rec = $derived(levels.rec);
-  let lastFile = $state(""); // the recording just stopped, until the panel is closed
   let error = $state("");
   let open = $state(false);
   let settings = $state<Settings>({ preferred_mics: [], preferred_speakers: [] });
   // Per channel, waiting for the user to take it or ignore it. We never switch on our own.
   let notices = $state<Partial<Record<Channel, Notice>>>({});
   let contentH = $state(44);
-  const showPanel = $derived(open || !!error || !!lastFile || !!notices.mic || !!notices.speaker);
+  const showPanel = $derived(open || !!error || !!notices.mic || !!notices.speaker);
 
   const pct = (p: number) => Math.max(0, Math.min(100, ((20 * Math.log10(p || 1e-6) + 60) / 60) * 100));
   const two = (n: number) => String(n).padStart(2, "0");
@@ -51,17 +49,11 @@
       error = String(e);
     }
   }
-  async function recStart() {
-    lastFile = "";
-    await call("start_recording");
-  }
-  async function recStop() {
-    const path = await call("stop_recording");
-    if (path) lastFile = path;
-  }
+  // Stopping opens the main window on the new recording (title, tags, participants, Save).
+  const recStop = () => call("stop_recording");
   async function quit() {
     if (rec) await recStop(); // close the file properly before leaving
-    win.close();
+    invoke("quit"); // the main window is only hidden: leave the whole app
   }
 
   async function start() {
@@ -102,6 +94,8 @@
   // Star toggles the selected device in the preferred list; priority = order in which they were starred.
   async function togglePreferred(ch: Channel) {
     const id = current(ch);
+    // The main window saves other keys of the same file: start from what is on disk.
+    settings = await invoke<Settings>("get_settings");
     const list = settings[PREF[ch]];
     settings[PREF[ch]] = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
     try {
@@ -206,7 +200,7 @@
       <svg viewBox="0 0 24 24" aria-hidden="true" class="solid"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>
     </button>
   {:else}
-    <button class="rec" aria-label="Registra" title="Registra" onclick={recStart}>
+    <button class="rec" aria-label="Registra" title="Registra" onclick={() => call("start_recording")}>
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" /></svg>
     </button>
   {/if}
@@ -267,22 +261,13 @@
 
 {#if showPanel}
   <div class="panel">
-    {#if lastFile}
-      <!-- Until the main window exists, the file just stays in the working folder. -->
-      <div class="done" role="status">
-        <span>Registrazione chiusa: <b>{lastFile.split(/[\\/]/).pop()}</b></span>
-        <span class="actions">
-          <button onclick={() => revealItemInDir(lastFile)}>Mostra nella cartella</button>
-          <button onclick={() => (lastFile = "")}>Chiudi</button>
-        </span>
-      </div>
-    {/if}
     {@render notice("mic", "microfono")}
     {@render notice("speaker", "speaker")}
     <div class="field">{@render chooser("mic", "Microfono", devices.default_input)}</div>
     <div class="field">{@render chooser("speaker", "Speaker", devices.default_output)}</div>
     {#if error}<p class="error">{error}</p>{/if}
-    <button class="quit" onclick={quit}>{rec ? "Ferma la registrazione ed esci" : "Esci da AudioProbe"}</button>
+    <button class="wide" onclick={() => invoke("show_home")}>Registrazioni e impostazioni</button>
+    <button class="wide quit" onclick={quit}>{rec ? "Ferma la registrazione ed esci" : "Esci da AudioProbe"}</button>
   </div>
 {/if}
 </div>
@@ -464,10 +449,12 @@
     border: 1px solid #2a3a4f;
     border-radius: 6px;
   }
-  .quit {
+  .wide {
     width: 100%;
     height: 28px;
     font: inherit;
+  }
+  .quit {
     color: #f8a5b4;
   }
   .notice {
@@ -480,27 +467,7 @@
     color: #fde68a;
     font-size: 12px;
   }
-  .done {
-    display: grid;
-    gap: 6px;
-    padding: 8px;
-    border: 1px solid #0f766e;
-    border-radius: 8px;
-    background: #0d2422;
-    color: #99f6e4;
-    font-size: 12px;
-    word-break: break-all;
-  }
-  .done button {
-    width: auto;
-    height: 24px;
-    padding: 0 10px;
-    font: inherit;
-    color: #99f6e4;
-    background: #123532;
-  }
-  .notice .actions,
-  .done .actions {
+  .notice .actions {
     display: flex;
     gap: 6px;
   }

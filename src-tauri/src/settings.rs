@@ -6,12 +6,30 @@ use std::{fs, path::PathBuf};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Device ids in priority order: the first one present wins over the Windows default at startup.
     preferred_mics: Vec<String>,
     preferred_speakers: Vec<String>,
+    /// Where Save delivers the recordings (the folder AudioVault watches). Empty = not chosen yet.
+    pub dest_dir: String,
+    /// "mkv" or "mp4": the only formats AudioVault accepts.
+    pub format: String,
+    /// Empty = no vault; only read from (tag and contact suggestions).
+    vault_url: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            preferred_mics: vec![],
+            preferred_speakers: vec![],
+            dest_dir: String::new(),
+            format: "mkv".into(),
+            vault_url: String::new(),
+        }
+    }
 }
 
 fn path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -48,5 +66,6 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"preferred_mics":["a"]}"#).unwrap();
         assert_eq!(s.preferred_mics, ["a"]);
         assert!(s.preferred_speakers.is_empty());
+        assert_eq!(s.format, "mkv");
     }
 }
