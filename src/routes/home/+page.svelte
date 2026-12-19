@@ -3,6 +3,7 @@
   import { listen } from "@tauri-apps/api/event";
   import { appLocalDataDir, join } from "@tauri-apps/api/path";
   import { open as pickFolder, ask } from "@tauri-apps/plugin-dialog";
+  import * as autostart from "@tauri-apps/plugin-autostart";
   import { openPath, openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
   import { onMount } from "svelte";
 
@@ -34,6 +35,14 @@
   const sel = $derived(entries.find((e) => e.base === selected));
   let settings = $state<Settings>({ dest_dir: "", format: "mkv", vault_url: "", call_detection: true, call_apps: [] });
   let appsText = $state("");
+  // Kept by Windows (Run key), not in settings.json: what is shown is what Windows will do.
+  let startWithWindows = $state(false);
+  async function toggleAutostart() {
+    await run(async () => {
+      await (startWithWindows ? autostart.enable() : autostart.disable());
+      startWithWindows = await autostart.isEnabled();
+    });
+  }
   let error = $state("");
   let busy = $state(false);
   let tagDraft = $state("");
@@ -180,6 +189,7 @@
     (async () => {
       settings = await invoke<Settings>("get_settings");
       appsText = settings.call_apps.join(", ");
+      startWithWindows = await autostart.isEnabled();
       await reload();
       loadVault();
     })();
@@ -313,6 +323,11 @@
       <button onclick={loadVault}>Prova</button>
     </div>
     {#if vaultStatus}<p class="hint">{vaultStatus}</p>{/if}
+
+    <label class="check">
+      <input type="checkbox" bind:checked={startWithWindows} onchange={toggleAutostart} />
+      Avvia AudioProbe con Windows
+    </label>
 
     <label class="check">
       <input type="checkbox" bind:checked={settings.call_detection} onchange={saveSettings} />

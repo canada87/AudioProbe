@@ -32,8 +32,9 @@ Decisioni prese con l'utente il 2026-12-19.
 
 ### Feedback del suono
 - Livello di ogni canale ~20 volte/s → due barrette (mic, speaker) nell'overlay.
-- Avviso se un canale resta sotto soglia per 10 s durante una registrazione: è il segnale del
-  dispositivo sbagliato.
+- Avviso se un canale resta sotto -60 dB per 10 s di registrazione: è il segnale del dispositivo
+  sbagliato. Una volta sola per canale e registrazione (stare zitti mentre si ascolta è normale); sparisce
+  da solo quando torna il suono; cambiando dispositivo il conteggio riparte.
 
 ### Riconoscimento della call
 - Ogni 2 s si chiede a Windows quali processi stanno catturando da un microfono **adesso**: sessioni
@@ -86,7 +87,7 @@ le due barrette. Diventa la proposta "Registrare?" quando parte una call.
 | URL del vault | vuoto = nessun vault |
 | riconoscimento call | acceso |
 | app da sorvegliare | Teams, Zoom, Webex, browser |
-| avvio con Windows | spento |
+| avvio con Windows | spento (non sta in `settings.json`: è la voce Run di Windows, via `tauri-plugin-autostart`) |
 
 ## Consegna al vault: file JSON accanto alla registrazione
 

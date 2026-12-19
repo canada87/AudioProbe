@@ -7,7 +7,8 @@ il file al vault con titolo, tag e partecipanti. Repo: `canada87/AudioProbe`.
 **Stato:** la barretta registra (mic + speaker in un mkv AAC nella cartella di lavoro, pausa, stop) e gestisce
 dispositivi e preferiti. La finestra principale elenca le registrazioni, modifica titolo/tag/partecipanti
 (suggerimenti dal vault) e consegna con Salva (JSON + audio). Il riconoscimento delle call propone di
-registrare e, a fine call, di fermare (mai da solo). Mancano: avviso di silenzio, autostart. Tutto il progetto è in [SPEC.md](SPEC.md).
+registrare e, a fine call, di fermare (mai da solo). Avviso di silenzio (10 s) e avvio con Windows: la v1 della
+SPEC è completa. Tutto il progetto è in [SPEC.md](SPEC.md).
 
 ## Regole che non si toccano
 - Trascrizione, LLM e archivio stanno **solo nel vault**. AudioProbe registra e basta.
@@ -69,3 +70,5 @@ cargo test --manifest-path src-tauri/Cargo.toml print_mic_sessions -- --ignored 
   è `device.to_string()`. Si gestisce solo audio f32 (il formato condiviso di WASAPI).
 - Il loopback non manda dati quando il PC non suona nulla: barretta speaker ferma = normale in silenzio.
 - All'avvio di uno stream WASAPI capita un "buffer underrun or overrun": è innocuo.
+- L'avvio con Windows registra l'exe **che lo attiva**: attivarlo da `tauri dev` mette in avvio l'exe di sviluppo
+  (stessa voce di quello installato). Provarlo solo sulla versione installata.

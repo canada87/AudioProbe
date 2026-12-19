@@ -23,6 +23,9 @@
   const PREF = { mic: "preferred_mics", speaker: "preferred_speakers" } as const;
   // A channel's signal bar i lights up when the level passes STEPS[i] (% of the -60..0 dB scale).
   const STEPS = [10, 35, 60, 85];
+  // Below -60 dB for 10 s of recording = probably the wrong device (or a muted one).
+  const SILENT = 0.001;
+  const SILENT_SECS = 10;
 
   const win = getCurrentWindow();
   let devices = $state<Devices>({ inputs: [], outputs: [], default_input: null, default_output: null });
@@ -42,7 +45,31 @@
   let callEnded = $state<string | null>(null); // the call ended while recording
   const proposeStart = $derived(!!callApp && !rec && !declined);
   const proposeStop = $derived(!!callEnded && !!rec);
-  const showPanel = $derived(open || !!error || !!notices.mic || !!notices.speaker || proposeStart || proposeStop);
+  // Per channel: recorded seconds of the last sound, and whether the warning was already shown in this
+  // recording (once only: being quiet while listening is normal, the warning would keep coming back).
+  let heard = { mic: 0, speaker: 0 };
+  let warned = { mic: false, speaker: false };
+  let silent = $state<Partial<Record<Channel, boolean>>>({});
+  const showPanel = $derived(
+    open || !!error || !!notices.mic || !!notices.speaker || proposeStart || proposeStop || !!silent.mic || !!silent.speaker,
+  );
+  function watchSilence(l: { mic: number; speaker: number; rec: Rec }) {
+    if (!l.rec) {
+      heard = { mic: 0, speaker: 0 };
+      warned = { mic: false, speaker: false };
+      silent = {};
+      return;
+    }
+    if (l.rec.paused) return;
+    for (const ch of ["mic", "speaker"] as Channel[]) {
+      if (l[ch] > SILENT) {
+        heard[ch] = l.rec.secs;
+        silent[ch] = false; // sound is back: the warning goes away by itself
+      } else if (!warned[ch] && l.rec.secs - heard[ch] >= SILENT_SECS) {
+        warned[ch] = silent[ch] = true;
+      }
+    }
+  }
 
   const pct = (p: number) => Math.max(0, Math.min(100, ((20 * Math.log10(p || 1e-6) + 60) / 60) * 100));
   const two = (n: number) => String(n).padStart(2, "0");
@@ -101,7 +128,15 @@
   const pick = (ch: Channel) => settings[PREF[ch]].find((id) => listOf(ch).some((d) => d.id === id));
   const rank = (ch: Channel, id: string) => settings[PREF[ch]].indexOf(id) + 1; // 0 = not preferred
 
+  // A new device gets its own 10 s before being judged.
+  function resetSilence(ch: Channel) {
+    heard[ch] = levels.rec?.secs ?? 0;
+    warned[ch] = false;
+    silent[ch] = false;
+  }
+
   function take(ch: Channel) {
+    resetSilence(ch);
     const id = notices[ch]!.id;
     if (ch === "mic") mic = id;
     else speaker = id;
@@ -151,7 +186,10 @@
       start();
     })();
     const unlisten = [
-      listen<{ mic: number; speaker: number; rec: Rec }>("levels", (e) => (levels = e.payload)),
+      listen<{ mic: number; speaker: number; rec: Rec }>("levels", (e) => {
+        levels = e.payload;
+        watchSilence(e.payload);
+      }),
       listen<string>("recording-error", (e) => (error = e.payload)),
       listen<{ app: string } | null>("call", (e) => {
         const was = callApp;
@@ -264,6 +302,7 @@
         if (ch === "mic") mic = e.currentTarget.value;
         else speaker = e.currentTarget.value;
         notices[ch] = undefined;
+        resetSilence(ch);
         start();
       }}
     >
@@ -306,6 +345,16 @@
         </span>
       </div>
     {/if}
+    {#each [["mic", "Il microfono"], ["speaker", "Lo speaker"]] as [ch, what] (ch)}
+      {#if silent[ch as Channel]}
+        <div class="notice" role="alert">
+          <span>{what} <b>{nameOf(ch as Channel, current(ch as Channel))}</b> non riceve suono da {SILENT_SECS} s. È quello giusto?</span>
+          <span class="actions">
+            <button onclick={() => (silent[ch as Channel] = false)}>Va bene così</button>
+          </span>
+        </div>
+      {/if}
+    {/each}
     {@render notice("mic", "microfono")}
     {@render notice("speaker", "speaker")}
     <div class="field">{@render chooser("mic", "Microfono", devices.default_input)}</div>
