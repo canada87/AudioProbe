@@ -1,0 +1,47 @@
+# Push a tag like v0.2.0 -> builds the Windows installer and attaches it to a GitHub Release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tag must match package.json, Cargo.toml and tauri.conf.json
+        shell: bash
+        run: |
+          t="${GITHUB_REF_NAME#v}"
+          [ "$(node -p "require('./package.json').version")" = "$t" ] || { echo "package.json != $t"; exit 1; }
+          [ "$(node -p "require('./src-tauri/tauri.conf.json').version")" = "$t" ] || { echo "tauri.conf.json != $t"; exit 1; }
+          grep -q "^version = \"$t\"" src-tauri/Cargo.toml || { echo "Cargo.toml != $t"; exit 1; }
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+
+      - run: npm ci
+
+      - run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: AudioProbe ${{ github.ref_name }}
+          releaseBody: Scarica l'installer AudioProbe_*_x64-setup.exe qui sotto.
+          releaseDraft: false

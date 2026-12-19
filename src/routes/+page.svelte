@@ -1,0 +1,419 @@
+<script lang="ts">
+  import { invoke } from "@tauri-apps/api/core";
+  import { listen } from "@tauri-apps/api/event";
+  import { getCurrentWindow, currentMonitor, LogicalSize, PhysicalPosition } from "@tauri-apps/api/window";
+  import { onMount } from "svelte";
+
+  type Dev = { id: string; name: string };
+  type Devices = { inputs: Dev[]; outputs: Dev[]; default_input: string | null; default_output: string | null };
+
+  type Channel = "mic" | "speaker";
+  type Settings = { preferred_mics: string[]; preferred_speakers: string[] };
+  // A device the user may want to switch to: the new Windows default, or a preferred device that appeared.
+  type Notice = { id: string; preferred: boolean };
+
+  const W = 296; // logical px
+  const PREF = { mic: "preferred_mics", speaker: "preferred_speakers" } as const;
+  // A channel's signal bar i lights up when the level passes STEPS[i] (% of the -60..0 dB scale).
+  const STEPS = [10, 35, 60, 85];
+
+  const win = getCurrentWindow();
+  let devices = $state<Devices>({ inputs: [], outputs: [], default_input: null, default_output: null });
+  let mic = $state("");
+  let speaker = $state("");
+  let levels = $state({ mic: 0, speaker: 0 });
+  let error = $state("");
+  let open = $state(false);
+  let settings = $state<Settings>({ preferred_mics: [], preferred_speakers: [] });
+  // Per channel, waiting for the user to take it or ignore it. We never switch on our own.
+  let notices = $state<Partial<Record<Channel, Notice>>>({});
+  let contentH = $state(44);
+  const showPanel = $derived(open || !!error || !!notices.mic || !!notices.speaker);
+
+  const pct = (p: number) => Math.max(0, Math.min(100, ((20 * Math.log10(p || 1e-6) + 60) / 60) * 100));
+
+  async function start() {
+    error = "";
+    try {
+      await invoke("start_monitor", { mic: mic || null, speaker: speaker || null });
+    } catch (e) {
+      error = String(e);
+      open = true;
+    }
+  }
+
+  // Devices come and go (Bluetooth headphones), so the list is read again whenever it is shown.
+  async function loadDevices() {
+    try {
+      devices = await invoke<Devices>("list_devices");
+    } catch (e) {
+      error = String(e);
+    }
+  }
+
+  const listOf = (ch: Channel) => (ch === "mic" ? devices.inputs : devices.outputs);
+  const current = (ch: Channel) => (ch === "mic" ? mic : speaker);
+  const nameOf = (ch: Channel, id: string | undefined) =>
+    listOf(ch).find((d) => d.id === id)?.name ?? "un altro dispositivo";
+  // First preferred device that is present now.
+  const pick = (ch: Channel) => settings[PREF[ch]].find((id) => listOf(ch).some((d) => d.id === id));
+  const rank = (ch: Channel, id: string) => settings[PREF[ch]].indexOf(id) + 1; // 0 = not preferred
+
+  function take(ch: Channel) {
+    const id = notices[ch]!.id;
+    if (ch === "mic") mic = id;
+    else speaker = id;
+    notices[ch] = undefined;
+    start();
+  }
+
+  // Star toggles the selected device in the preferred list; priority = order in which they were starred.
+  async function togglePreferred(ch: Channel) {
+    const id = current(ch);
+    const list = settings[PREF[ch]];
+    settings[PREF[ch]] = list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+    try {
+      await invoke("save_settings", { settings });
+    } catch (e) {
+      error = `Impostazioni non salvate: ${e}`;
+    }
+  }
+
+  // The window is only as big as what it shows, so clicks around the pill reach the desktop.
+  $effect(() => {
+    win.setSize(new LogicalSize(W, contentH));
+  });
+
+  $effect(() => {
+    if (open) loadDevices();
+  });
+
+  onMount(() => {
+    // Start at the top centre of the screen.
+    (async () => {
+      const m = await currentMonitor();
+      const size = await win.outerSize();
+      if (m) {
+        const x = m.position.x + Math.round((m.size.width - size.width) / 2);
+        await win.setPosition(new PhysicalPosition(x, m.position.y + Math.round(12 * m.scaleFactor)));
+      }
+    })();
+    // A present preferred device wins over the Windows default.
+    (async () => {
+      settings = await invoke<Settings>("get_settings");
+      await loadDevices();
+      mic = pick("mic") ?? devices.default_input ?? "";
+      speaker = pick("speaker") ?? devices.default_output ?? "";
+      start();
+    })();
+    const unlisten = [
+      listen<{ mic: number; speaker: number }>("levels", (e) => (levels = e.payload)),
+      // The chosen device stopped (turned off, unplugged): show it, the user picks another one.
+      listen<string>("stream-error", (e) => {
+        error = e.payload;
+        loadDevices();
+      }),
+      // Windows switched its default (e.g. headphones on): warn, never switch on our own.
+      listen<Partial<Record<Channel, string | null>>>("default-changed", (e) => {
+        loadDevices();
+        for (const ch of ["mic", "speaker"] as Channel[]) {
+          const id = e.payload[ch];
+          if (id && id !== current(ch)) notices[ch] = { id, preferred: false };
+        }
+      }),
+      // A device came or went: if a better preferred one is now present, offer it.
+      listen("devices-changed", async () => {
+        await loadDevices();
+        for (const ch of ["mic", "speaker"] as Channel[]) {
+          const best = pick(ch);
+          if (best && best !== current(ch)) notices[ch] = { id: best, preferred: true };
+        }
+      }),
+    ];
+    return () => unlisten.forEach((u) => u.then((f) => f()));
+  });
+</script>
+
+{#snippet signal(label: string, peak: number)}
+  <span class="signal" role="meter" aria-label="Livello {label}" aria-valuemin="0" aria-valuemax="100"
+    aria-valuenow={Math.round(pct(peak))}>
+    {#each STEPS as step, i (step)}
+      <i class:lit={pct(peak) > step} style="height: {5 + i * 4}px"></i>
+    {/each}
+  </span>
+{/snippet}
+
+<div bind:offsetHeight={contentH}>
+<div class="pill" data-tauri-drag-region>
+  <span class="dot" title="In ascolto" data-tauri-drag-region></span>
+  <span class="time" data-tauri-drag-region>00:00</span>
+  <span class="sep"></span>
+
+  <span class="channel" title="Microfono" data-tauri-drag-region>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
+    {@render signal("microfono", levels.mic)}
+  </span>
+  <span class="channel" title="Speaker" data-tauri-drag-region>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" /></svg>
+    {@render signal("speaker", levels.speaker)}
+  </span>
+  <span class="sep"></span>
+
+  <!-- Recording is the next step: the controls are here to fix the layout. -->
+  <button class="rec" aria-label="Registra" title="Registrazione: non ancora disponibile" disabled>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" /></svg>
+  </button>
+  <button class="icon" aria-label="Dispositivi e opzioni" aria-expanded={open} onclick={() => (open = !open)}>
+    <svg viewBox="0 0 24 24" aria-hidden="true" class:flip={open}><path d="m6 9 6 6 6-6" /></svg>
+  </button>
+</div>
+
+{#snippet notice(ch: Channel, what: string)}
+  {@const n = notices[ch]}
+  {#if n}
+    <div class="notice" role="alert">
+      {#if n.preferred}
+        <span>Il preferito <b>{nameOf(ch, n.id)}</b> è disponibile come {what}.</span>
+      {:else}
+        <span>Windows ora usa <b>{nameOf(ch, n.id)}</b> come {what}.</span>
+      {/if}
+      <span class="actions">
+        <button onclick={() => take(ch)}>Usa questo</button>
+        <button onclick={() => (notices[ch] = undefined)}>Ignora</button>
+      </span>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet chooser(ch: Channel, label: string, defaultId: string | null)}
+  {@const sel = current(ch)}
+  <label for={ch}>{label}</label>
+  <div class="row">
+    <select
+      id={ch}
+      value={sel}
+      onchange={(e) => {
+        if (ch === "mic") mic = e.currentTarget.value;
+        else speaker = e.currentTarget.value;
+        notices[ch] = undefined;
+        start();
+      }}
+    >
+      {#each listOf(ch) as d (d.id)}
+        <option value={d.id}>
+          {rank(ch, d.id) ? `★${rank(ch, d.id)} ` : ""}{d.name}{d.id === defaultId ? " (predefinito)" : ""}
+        </option>
+      {/each}
+    </select>
+    <button
+      class="star"
+      class:on={rank(ch, sel) > 0}
+      aria-pressed={rank(ch, sel) > 0}
+      aria-label="Preferito per {label.toLowerCase()}"
+      title={rank(ch, sel) ? `Preferito n. ${rank(ch, sel)}: togli` : "Rendi preferito (scelto all'avvio se presente)"}
+      onclick={() => togglePreferred(ch)}
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z" /></svg>
+    </button>
+  </div>
+{/snippet}
+
+{#if showPanel}
+  <div class="panel">
+    {@render notice("mic", "microfono")}
+    {@render notice("speaker", "speaker")}
+    <div class="field">{@render chooser("mic", "Microfono", devices.default_input)}</div>
+    <div class="field">{@render chooser("speaker", "Speaker", devices.default_output)}</div>
+    {#if error}<p class="error">{error}</p>{/if}
+    <button class="quit" onclick={() => win.close()}>Esci da AudioProbe</button>
+  </div>
+{/if}
+</div>
+
+<style>
+  :global(html),
+  :global(body) {
+    margin: 0;
+    background: transparent;
+    overflow: hidden;
+    font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+    color: #e2e8f0;
+    user-select: none;
+  }
+  .pill {
+    box-sizing: border-box;
+    height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 6px 0 14px;
+    background: #141c27;
+    border: 1px solid #2a3a4f;
+    border-radius: 12px;
+    cursor: grab;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #64748b;
+  }
+  .time {
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    color: #94a3b8;
+    min-width: 38px;
+  }
+  .sep {
+    width: 1px;
+    height: 20px;
+    background: #2a3a4f;
+  }
+  .channel {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  svg {
+    width: 18px;
+    height: 18px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .channel svg {
+    color: #94a3b8;
+  }
+  .signal {
+    display: flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 18px;
+  }
+  .signal i {
+    width: 3px;
+    border-radius: 1px;
+    background: #334155;
+    transition: background 80ms;
+  }
+  .signal i.lit {
+    background: #2dd4bf;
+  }
+  button {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+  button:hover:not(:disabled) {
+    background: #1f2a3a;
+  }
+  button:focus-visible {
+    outline: 2px solid #2dd4bf;
+  }
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+  .rec svg {
+    fill: #f43f5e;
+    stroke: none;
+  }
+  .icon {
+    width: 24px;
+  }
+  .flip {
+    transform: rotate(180deg);
+  }
+  .panel {
+    box-sizing: border-box;
+    margin-top: 6px;
+    padding: 12px;
+    display: grid;
+    gap: 10px;
+    background: #141c27;
+    border: 1px solid #2a3a4f;
+    border-radius: 12px;
+  }
+  .field {
+    display: grid;
+    gap: 4px;
+  }
+  label {
+    color: #94a3b8;
+    font-size: 12px;
+  }
+  .row {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+  }
+  .row select {
+    flex: 1;
+    min-width: 0;
+  }
+  .star {
+    flex: none;
+    width: 26px;
+    height: 26px;
+  }
+  .star svg {
+    width: 16px;
+    height: 16px;
+    color: #64748b;
+  }
+  .star.on svg {
+    color: #fbbf24;
+    fill: #fbbf24;
+  }
+  select {
+    width: 100%;
+    padding: 4px;
+    background: #1f2a3a;
+    color: #e2e8f0;
+    border: 1px solid #2a3a4f;
+    border-radius: 6px;
+  }
+  .quit {
+    width: 100%;
+    height: 28px;
+    font: inherit;
+    color: #f8a5b4;
+  }
+  .notice {
+    display: grid;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid #b45309;
+    border-radius: 8px;
+    background: #2a1f0e;
+    color: #fde68a;
+    font-size: 12px;
+  }
+  .notice .actions {
+    display: flex;
+    gap: 6px;
+  }
+  .notice button {
+    width: auto;
+    height: 24px;
+    padding: 0 10px;
+    font: inherit;
+    color: #fde68a;
+    background: #3a2a10;
+  }
+  .error {
+    margin: 0;
+    color: #f43f5e;
+    font-size: 12px;
+  }
+</style>
